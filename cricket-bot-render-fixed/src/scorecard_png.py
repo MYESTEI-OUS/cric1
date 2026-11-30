@@ -15,18 +15,19 @@ from ._font_data import FONT_DATA
 WIDTH = 1040
 MARGIN = 30
 
-BG = (13, 20, 36)
-PANEL = (22, 33, 56)
-ROW_A = (27, 40, 66)
-ROW_B = (22, 33, 56)
-TEXT = (236, 241, 250)
-MUTED = (140, 156, 184)
-GOLD = (255, 200, 64)
+# Premium broadcast theme: deep blue, white and red.
+BG = (6, 14, 40)
+PANEL = (12, 28, 78)
+ROW_A = (18, 40, 104)
+ROW_B = (12, 28, 78)
+TEXT = (255, 255, 255)
+MUTED = (166, 184, 222)
+GOLD = (255, 96, 108)  # highlight colour (50+ runs, 3+ wickets, header strip); kept name for compatibility
 GREEN = (72, 205, 130)
-RED = (240, 88, 88)
-BLUE = (72, 156, 255)
-ORANGE = (255, 150, 66)
-PURPLE = (176, 120, 255)
+RED = (226, 30, 56)
+BLUE = (38, 120, 255)
+ORANGE = (255, 96, 108)
+PURPLE = (232, 238, 255)
 ACCENTS = (BLUE, ORANGE, PURPLE, PURPLE)
 
 
@@ -167,7 +168,7 @@ def _draw_header(canvas: Canvas, view: dict, y: int) -> int:
         color = RED if status == "LIVE" else GREEN
         width = Font.get("b16").width(status) + 28
         canvas.rect(WIDTH - MARGIN - width, y + 28, width, 30, color)
-        canvas.text(WIDTH - MARGIN - width / 2, y + 33, status, "b16", BG, align="c")
+        canvas.text(WIDTH - MARGIN - width / 2, y + 33, status, "b16", TEXT, align="c")
     if view.get("subtitle"):
         canvas.text(MARGIN, y + 76, view["subtitle"], "r16", MUTED, max_width=WIDTH - 2 * MARGIN)
     if view.get("result"):

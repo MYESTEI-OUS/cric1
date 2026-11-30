@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .accounts import MAX_BACKUP_BYTES, AccountStore, BackupError, derive_secret
 from .awards import compute_awards, format_awards_message
 from .game import (
     BATTING_STYLES,
@@ -234,6 +235,9 @@ class TelegramBot:
             "CREATE TABLE IF NOT EXISTS matches (chat_id INTEGER PRIMARY KEY, game_json TEXT NOT NULL)"
         )
         self.stats = StatsStore(self.database)
+        self.accounts = AccountStore(
+            self.database, derive_secret(token, os.environ.get("BACKUP_SECRET"))
+        )
         self.admin_ids = {
             int(part) for part in os.environ.get("ADMIN_USER_IDS", "").replace(" ", "").split(",")
             if part.lstrip("-").isdigit()
@@ -280,7 +284,10 @@ class TelegramBot:
         )
         return self._read_response(method, request)
 
-    def api_upload(self, method: str, fields: dict, file_field: str, filename: str, data: bytes):
+    def api_upload(
+        self, method: str, fields: dict, file_field: str, filename: str, data: bytes,
+        content_type: str = "image/png",
+    ):
         """Call a Telegram method with a file attached (multipart upload)."""
         boundary = "cricketbot" + secrets.token_hex(12)
         body = bytearray()
@@ -290,7 +297,7 @@ class TelegramBot:
             ).encode("utf-8")
         body += (
             f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; '
-            f'filename="{filename}"\r\nContent-Type: image/png\r\n\r\n'
+            f'filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n'
         ).encode("utf-8")
         body += data + f"\r\n--{boundary}--\r\n".encode("utf-8")
         request = Request(
@@ -826,12 +833,19 @@ class TelegramBot:
         profile = self.stats.captain_profile(user_id) if user_id else None
         spectator = self.stats.spectator_profile(user_id) if user_id else None
         name = esc((profile or spectator or {}).get("name") or self.player_label(user))
+        account = self.accounts.get(user_id) if user_id else None
+        account_line = (
+            f"🆔 Player ID: <code>{esc(account['player_id'])}</code>  •  🪙 <b>{account['coins']:,}</b> coins"
+            if account else ""
+        )
         if not profile and not spectator:
             return (
-                f"👤 <b>{name}</b>\n\nNo matches recorded yet.\n"
+                f"👤 <b>{name}</b>\n{account_line}\n\nNo matches recorded yet.\n"
                 "Play one with /playint, /playipl or /vsbot, and your profile builds as you play!"
             )
         lines = ["👤 <b>CAPTAIN PROFILE</b>", f"🏏 <b>{name}</b>", DIVIDER]
+        if account_line:
+            lines.append(account_line)
         if profile:
             matches = profile["matches"]
             win_rate = round(100 * profile["wins"] / matches) if matches else 0
@@ -1143,6 +1157,8 @@ class TelegramBot:
             "▫️ /scorecard  —  🖼 PNG scorecard of the match\n"
             "▫️ /profile  —  👤 Your captain profile\n"
             "▫️ /stats  —  🏆 Leaderboards (orange &amp; purple cap)\n"
+            "▫️ /store  —  💾 Save your player to a backup file\n"
+            "▫️ /restore  —  ♻️ Load a backup file back\n"
             "▫️ /myid  —  🆔 Your Telegram ID\n\n"
             f"{DIVIDER}\n"
             "📡 <b>EXTRAS</b>\n\n"
@@ -1291,10 +1307,76 @@ class TelegramBot:
             game["message_id"] = message_id
         return message_id is not None and message_id == game.get("message_id")
 
+    def download_file(self, file_id: str, limit: int) -> bytes:
+        """Fetch a file a user sent to the bot (Telegram getFile + download)."""
+        info = self.api("getFile", {"file_id": file_id})
+        if info.get("file_size", 0) > limit or not info.get("file_path"):
+            raise BackupError("That file is too large to be a backup.")
+        url = f"https://api.telegram.org/file/bot{self.token}/{info['file_path']}"
+        with urlopen(Request(url), timeout=40, context=self.ssl_context) as response:
+            data = response.read(limit + 1)
+        if len(data) > limit:
+            raise BackupError("That file is too large to be a backup.")
+        return data
+
+    def handle_store(self, chat: dict, user: dict) -> None:
+        chat_id = chat["id"]
+        if chat.get("type") != "private":
+            self.reply(chat_id, "💾 Please send /store in a private chat with me, so your backup stays with you.")
+            return
+        if not user.get("id"):
+            self.reply(chat_id, "I couldn't identify you. Please try again from your own account.")
+            return
+        try:
+            self.accounts.ensure(user["id"], self.player_label(user))
+            data = self.accounts.export_backup(user["id"])
+            account = self.accounts.get(user["id"])
+            self.api_upload(
+                "sendDocument",
+                {
+                    "chat_id": chat_id,
+                    "caption": (
+                        f"💾 Backup for {account['player_id']}  •  🪙 {account['coins']:,} coins\n"
+                        "Keep this file safe. To load it later, send it to me with the caption /restore "
+                        "(or reply to it with /restore)."
+                    ),
+                },
+                "document",
+                f"{account['player_id']}-backup.json",
+                data,
+                content_type="application/json",
+            )
+        except (BackupError, sqlite3.Error, RuntimeError, URLError, TimeoutError) as error:
+            self.reply(chat_id, f"⚠️ I couldn't create your backup: {error}")
+
+    def handle_restore(self, chat: dict, user: dict, message: dict) -> None:
+        chat_id = chat["id"]
+        if chat.get("type") != "private":
+            self.reply(chat_id, "♻️ Please use /restore in a private chat with me.")
+            return
+        document = message.get("document") or (message.get("reply_to_message") or {}).get("document")
+        if not document or not user.get("id"):
+            self.reply(
+                chat_id,
+                "♻️ Send me your backup file with the caption /restore, or reply to the file with /restore.",
+            )
+            return
+        try:
+            data = self.download_file(document["file_id"], MAX_BACKUP_BYTES)
+            account = self.accounts.import_backup(data, user["id"])
+        except (BackupError, sqlite3.Error, RuntimeError, URLError, TimeoutError) as error:
+            self.reply(chat_id, f"⚠️ Restore failed: {error}")
+            return
+        self.reply(
+            chat_id,
+            f"✅ Player restored: {account['player_id']}  •  🪙 {account['coins']:,} coins.\n"
+            "Your captain stats were restored too. Send /profile to see them.",
+        )
+
     def handle_message(self, message: dict) -> None:
         chat = message["chat"]
         chat_id = chat["id"]
-        text = message.get("text", "").strip()
+        text = (message.get("text") or message.get("caption") or "").strip()
         command_match = re.match(r"^/([A-Za-z0-9_]+)(?:@([A-Za-z0-9_]+))?(?=\s|$)", text)
         if not command_match:
             return
@@ -1311,11 +1393,21 @@ class TelegramBot:
         except sqlite3.Error:
             pass
 
+        if user.get("id"):
+            try:
+                self.accounts.ensure(user["id"], self.player_label(user))
+            except sqlite3.Error:
+                pass
+
         busy_text = "⚠️ A match is already in progress.\n\nUse /cancel before starting another."
 
         if command in ("start", "help"):
             self.reply(chat_id, self.help_text(), parse_mode="HTML")
             self.reply(chat_id, self.help_more_text(), parse_mode="HTML")
+        elif command in ("store", "backup"):
+            self.handle_store(chat, user)
+        elif command == "restore":
+            self.handle_restore(chat, user, message)
         elif command == "myid":
             self.reply(
                 chat_id,
@@ -2875,6 +2967,9 @@ class TelegramBot:
         }
         try:
             self.stats.record_match(summary)
+            for captain in captains.values():
+                if captain:
+                    self.accounts.touch(captain["id"])
         except sqlite3.Error as error:
             print(f"Could not record match stats: {error}", file=sys.stderr)
 
@@ -3570,6 +3665,8 @@ class TelegramBot:
             ("scorecard", "🖼 PNG scorecard of the match"),
             ("profile", "👤 Your captain profile"),
             ("stats", "🏆 Leaderboards"),
+            ("store", "💾 Save your player to a backup file"),
+            ("restore", "♻️ Restore your player from a backup file"),
             ("myid", "🆔 Show your Telegram ID"),
             ("refresh", "🔄 Redraw the live board"),
             ("cancel", "❌ Cancel the match (host only)"),
