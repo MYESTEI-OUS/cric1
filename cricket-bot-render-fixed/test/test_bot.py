@@ -1,4 +1,5 @@
 import json
+import random
 import unittest
 import tempfile
 import threading
@@ -32,6 +33,9 @@ class TelegramBotTests(unittest.TestCase):
         self.bot = TelegramBot("test-token", database_path=":memory:")
         self.bot.username = "cricket_simulator_bot"
         self.api_calls = []
+        # Random extras and dropped catches make score assertions flaky; tests that need them set them.
+        self.bot.rules.update(wide=0.0, no_ball=0.0, bye=0.0, drop_catch=0.0)
+        random.seed(2024)
 
         def fake_api(method, parameters=None):
             self.api_calls.append((method, parameters))
@@ -507,7 +511,7 @@ class TelegramBotTests(unittest.TestCase):
             "text": "/help",
         })
         self.assertIs(self.bot.sessions[-100], current_game)
-        self.assertIn("/newmatch", self.api_calls[-1][1]["text"])
+        self.assertIn("/newmatch", self.api_calls[-2][1]["text"])
 
     def test_targeted_command_is_ignored_before_bot_username_is_known(self):
         self.bot.username = None
@@ -787,14 +791,42 @@ class TelegramBotTests(unittest.TestCase):
         self.assertEqual(game["first_batting"], "home")
         self.assertIn("Cricket AI", self.api_calls[-1][1]["text"])
 
+    def test_store_sends_a_backup_file_and_restore_loads_it(self):
+        uploads = []
+
+        def fake_upload(method, fields, file_field, filename, data, content_type="image/png"):
+            uploads.append((method, fields, filename, data, content_type))
+            return True
+
+        self.bot.api_upload = fake_upload
+        private = {"id": 5, "type": "private"}
+        self.bot.handle_message({"chat": private, "from": {"id": 5, "first_name": "Asha"}, "text": "/store"})
+        self.assertEqual(uploads[0][0], "sendDocument")
+        self.assertEqual(uploads[0][4], "application/json")
+        backup = uploads[0][3]
+
+        self.bot.accounts.adjust_coins(5, -1000, "test spend")
+        self.bot.download_file = lambda file_id, limit: backup
+        self.bot.handle_message({
+            "chat": private, "from": {"id": 5}, "text": "/restore",
+            "reply_to_message": {"document": {"file_id": "abc"}},
+        })
+        self.assertIn("older", self.api_calls[-1][1]["text"])  # replay of an outdated backup is refused
+
+    def test_store_is_private_chat_only(self):
+        self.bot.handle_message({
+            "chat": {"id": -100, "type": "supergroup"}, "from": {"id": 5}, "text": "/store",
+        })
+        self.assertIn("private chat", self.api_calls[-1][1]["text"])
+
     def test_help_is_formatted_and_lists_every_command(self):
         self.bot.handle_message({
             "chat": {"id": -100, "type": "supergroup"},
             "from": {"id": 1},
             "text": "/help",
         })
-        text = self.api_calls[-1][1]["text"]
-        self.assertEqual(self.api_calls[-1][1]["parse_mode"], "HTML")
+        text = self.api_calls[-2][1]["text"]
+        self.assertEqual(self.api_calls[-2][1]["parse_mode"], "HTML")
         for command in (
             "/playint", "/newmatch", "/playipl", "/vsbot", "/vsbotipl",
             "/toss", "/refresh", "/cancel", "/ping", "/members", "/help",
