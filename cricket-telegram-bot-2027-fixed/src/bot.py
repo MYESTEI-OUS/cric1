@@ -1,11 +1,15 @@
-"""Telegram Bot API client (standard library only) with dynamic over-message replacement."""
+"""Telegram Bot API client (standard library only) with dynamic over-message replacement,
+long-polling loop, and /health HTTP server for Render."""
 
 from __future__ import annotations
 
 import json
 import os
 import ssl
+import threading
+import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 from src.game import MatchState
@@ -85,8 +89,55 @@ class TelegramClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, context=self.ssl_context, timeout=15) as resp:
+        with urllib.request.urlopen(req, context=self.ssl_context, timeout=35) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Suppress noisy health-check access logs
+        return
+
+
+def _start_health_server() -> None:
+    port = int(os.getenv("PORT", "10000"))
+    server = HTTPServer(("0.0.0.0", port), _HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    print(f"Health server listening on port {port}", flush=True)
+
+
+def _handle_update(client: TelegramClient, update: dict[str, Any]) -> None:
+    message = update.get("message")
+    if not message:
+        return
+    chat_id = message["chat"]["id"]
+    text = (message.get("text") or "").strip()
+
+    if text.startswith("/ping"):
+        client.call("sendMessage", {"chat_id": chat_id, "text": "Pong! Bot is online."})
+    elif text.startswith("/start") or text.startswith("/help"):
+        help_text = (
+            "<b>Cricket Simulator Bot (2027 Edition)</b>\n"
+            "Commands:\n"
+            "/playint - International match\n"
+            "/playipl - IPL 2027 match\n"
+            "/playbbl - BBL 2026-27 match\n"
+            "/vsbot - Vs Bot (International)\n"
+            "/vsbotipl - Vs Bot (IPL 2027)\n"
+            "/vsbotbbl - Vs Bot (BBL 2026-27)\n"
+            "/ping - Check bot status"
+        )
+        client.call(
+            "sendMessage",
+            {"chat_id": chat_id, "text": help_text, "parse_mode": "HTML"},
+        )
 
 
 def main() -> None:
@@ -95,8 +146,22 @@ def main() -> None:
         raise SystemExit("TELEGRAM_BOT_TOKEN environment variable is required.")
     verify_ssl = os.getenv("TELEGRAM_SSL_VERIFY", "true").lower() != "false"
     client = TelegramClient(token=token, verify_ssl=verify_ssl)
+
     me = client.call("getMe", {})
-    print(f"Cricket Bot online as @{me['result']['username']}")
+    print(f"Cricket Bot online as @{me['result']['username']}", flush=True)
+
+    _start_health_server()
+
+    offset = 0
+    while True:
+        try:
+            updates = client.call("getUpdates", {"offset": offset, "timeout": 25})
+            for update in updates.get("result", []):
+                offset = update["update_id"] + 1
+                _handle_update(client, update)
+        except Exception as exc:
+            print(f"Polling error: {exc}", flush=True)
+            time.sleep(3)
 
 
 if __name__ == "__main__":
