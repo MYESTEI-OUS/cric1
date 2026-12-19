@@ -1,0 +1,17 @@
+{
+  "name": "vybe-cricket-bot",
+  "version": "1.0.0",
+  "description": "VYBE Telegram Cricket Simulation Bot & Mini App Backend",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "seed": "node scripts/seedPlayers.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "firebase-admin": "^13.0.1",
+    "grammy": "^1.34.0"
+  }
+}
