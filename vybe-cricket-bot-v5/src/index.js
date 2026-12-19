@@ -10,7 +10,7 @@ if (!token) {
 }
 
 // Replace "YOUR_NUMERIC_ID" with your numeric Telegram ID (e.g. "123456789")
-const HARDCODED_ADMIN_IDS = ["7872685998"];
+const HARDCODED_ADMIN_IDS = ["YOUR_NUMERIC_ID"];
 
 const adminIds = new Set([
   ...(process.env.ADMIN_IDS || "")
@@ -23,6 +23,10 @@ const adminIds = new Set([
 ]);
 
 const bot = new Bot(token);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function getUserId(ctx) {
   return String(ctx.from?.id || "");
@@ -139,13 +143,61 @@ bot.catch((err) => {
   console.error("[VYBE] Bot error:", err.error || err);
 });
 
+let stopping = false;
+
+async function stopBot(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`[VYBE] Received ${signal}, stopping polling...`);
+  try {
+    await bot.stop();
+  } catch (err) {
+    console.error("[VYBE] Error during stop:", err);
+  }
+}
+
+process.once("SIGINT", () => {
+  void stopBot("SIGINT");
+});
+process.once("SIGTERM", () => {
+  void stopBot("SIGTERM");
+});
+
 async function start() {
-  console.log(`[VYBE] Loaded ${adminIds.size} admin ID(s). Starting polling...`);
-  await bot.start({
-    onStart: (botInfo) => {
-      console.log(`[VYBE] Logged in as @${botInfo.username}`);
+  console.log(`[VYBE] Loaded ${adminIds.size} admin ID(s).`);
+
+  // Clear any leftover webhook so getUpdates can poll cleanly.
+  await bot.api.deleteWebhook({ drop_pending_updates: false });
+
+  // Brief settle delay helps Render rolling deploys release the previous poller.
+  await sleep(3000);
+
+  let attempt = 0;
+  while (!stopping) {
+    attempt += 1;
+    try {
+      console.log(`[VYBE] Starting polling (attempt ${attempt})...`);
+      await bot.start({
+        drop_pending_updates: false,
+        onStart: (botInfo) => {
+          attempt = 0;
+          console.log(`[VYBE] Logged in as @${botInfo.username}`);
+        }
+      });
+      break;
+    } catch (err) {
+      const isConflict =
+        err?.error_code === 409 || String(err?.message || "").includes("409");
+      if (!isConflict || stopping) {
+        throw err;
+      }
+      const backoffMs = Math.min(15000, 3000 * attempt);
+      console.warn(
+        `[VYBE] 409 polling conflict; another instance may still be shutting down. Retrying in ${backoffMs / 1000}s...`
+      );
+      await sleep(backoffMs);
     }
-  });
+  }
 }
 
 start().catch((err) => {
