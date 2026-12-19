@@ -7,7 +7,7 @@ services:
     startCommand: python -m src.bot
     healthCheckPath: /health
     envVars:
-      - key: TELEGRAM_BOT_TOKEN
+      - key: 8960150957:AAEckezjdL0X2ken5kmlly0q-fpA4rGD0kQ
         sync: false
       - key: TELEGRAM_SSL_VERIFY
         value: "true"
