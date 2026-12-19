@@ -1,5 +1,5 @@
 """Telegram Bot API client (standard library only) with dynamic over-message replacement,
-long-polling loop, and /health HTTP server for Render."""
+long-polling loop, webhook cleanup, and /health HTTP server for Render."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import ssl
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
@@ -150,15 +151,33 @@ def main() -> None:
     me = client.call("getMe", {})
     print(f"Cricket Bot online as @{me['result']['username']}", flush=True)
 
+    try:
+        client.call("deleteWebhook", {"drop_pending_updates": False})
+    except Exception as exc:
+        print(f"Webhook cleanup skipped: {exc}", flush=True)
+
     _start_health_server()
 
     offset = 0
+    conflict_delay = 15
     while True:
         try:
             updates = client.call("getUpdates", {"offset": offset, "timeout": 25})
+            conflict_delay = 15
             for update in updates.get("result", []):
                 offset = update["update_id"] + 1
                 _handle_update(client, update)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409:
+                print(
+                    f"Polling conflict (409); backing off {conflict_delay}s.",
+                    flush=True,
+                )
+                time.sleep(conflict_delay)
+                conflict_delay = min(conflict_delay * 2, 120)
+            else:
+                print(f"Polling HTTP error: {exc}", flush=True)
+                time.sleep(3)
         except Exception as exc:
             print(f"Polling error: {exc}", flush=True)
             time.sleep(3)
