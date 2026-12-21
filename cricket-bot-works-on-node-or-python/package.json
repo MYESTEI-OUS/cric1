@@ -1,9 +1,0 @@
-{
-  "name": "cricket-telegram-bot",
-  "version": "1.0.0",
-  "private": true,
-  "description": "Cricket simulator Telegram bot (Python, standard library only). This file lets Render's Node environment start it.",
-  "scripts": {
-    "start": "python3 -m src.bot || python -m src.bot"
-  }
-}
