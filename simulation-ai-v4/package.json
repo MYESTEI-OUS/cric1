@@ -1,0 +1,9 @@
+{
+  "name": "simulation-ai-cricket-telegram-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Render launcher compatibility for the Python Telegram bot",
+  "scripts": {
+    "start": "python3 start.py"
+  }
+}
