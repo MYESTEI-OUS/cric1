@@ -3990,7 +3990,7 @@ class TelegramBot(RewardsMixin, BroadcastMixin):
 def main() -> None:
     load_dotenv()
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    if not token or token == "put_your_bot_token_here":
+    if not token or token == "9026364210:AAFJFHbCaqjbdm__mkhgV9w0bMJOvJSQ0OA":
         raise SystemExit("Set TELEGRAM_BOT_TOKEN in your environment or .env file before starting the bot.")
     TelegramBot(token).run()
 
