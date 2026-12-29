@@ -1,8 +1,0 @@
-RENDER DEPLOYMENT
-
-The logged HTTP 401 from getMe means Telegram rejected the configured bot token.
-In Render > your service > Environment, set TELEGRAM_BOT_TOKEN to the current token from BotFather. Enter the token only, without quotes or spaces. Save changes and redeploy. Never commit the token to GitHub.
-
-Upload the contents of this ZIP to the root of the repository branch deployed by Render. Build: pip install -r requirements.txt. Start: python -m src.bot.
-
-After deployment, check that Render reports Live and send /start in Telegram. If it still fails, share the latest log with tokens removed.

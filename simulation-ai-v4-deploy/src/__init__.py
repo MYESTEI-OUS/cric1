@@ -1,1 +1,0 @@
-"""Cricket simulator bot package."""
